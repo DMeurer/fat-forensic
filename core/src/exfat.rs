@@ -223,6 +223,7 @@ pub fn boot_checksum(sectors: &[u8], bytes_per_sector: u32) -> u32 {
 mod tests {
     use super::{boot_checksum, parse_boot, parse_directory};
     use crate::boot::FatVariant;
+    use crate::time::RawTimestamp;
 
     /// exFAT File directory entry (0x85, or 0x05 when deleted).
     fn file_entry(deleted: bool, secondary_count: u8, attrs: u16) -> [u8; 32] {
@@ -358,6 +359,35 @@ mod tests {
         assert!(parse_boot(&b).is_err());
         b[96..100].copy_from_slice(&9999u32.to_le_bytes()); // > count+1
         assert!(parse_boot(&b).is_err());
+    }
+
+    #[test]
+    fn keeps_raw_timestamps_and_utc_offsets() {
+        let mut dir = entry_set(false, "Hi.txt", 0x20, true, 10, 5);
+        // Created 2024-03-05 10:20:30, +1.50 s; modified the same day; accessed date only.
+        let date: u16 = (44 << 9) | (3 << 5) | 5;
+        let time: u16 = (10 << 11) | (20 << 5) | 15;
+        let stamp = (u32::from(date) << 16) | u32::from(time);
+        dir[8..12].copy_from_slice(&stamp.to_le_bytes());
+        dir[12..16].copy_from_slice(&stamp.to_le_bytes());
+        dir[16..20].copy_from_slice(&(u32::from(date) << 16).to_le_bytes());
+        dir[20] = 150; // Create10msIncrement
+        dir[21] = 7; // LastModified10msIncrement
+        dir[22] = 0x80 | 4; // CreateUtcOffset: valid, +4 x 15 min
+        dir[23] = 0x80 | 0x7C; // LastModifiedUtcOffset: valid, -4 x 15 min
+        dir[24] = 0x04; // LastAccessedUtcOffset: not marked valid
+        let e = &parse_directory(&dir)[0];
+        let raw = |time, tenths, utc_offset_minutes| {
+            Some(RawTimestamp {
+                date,
+                time,
+                tenths,
+                utc_offset_minutes,
+            })
+        };
+        assert_eq!(e.created_raw, raw(time, 150, Some(60)));
+        assert_eq!(e.modified_raw, raw(time, 7, Some(-60)));
+        assert_eq!(e.accessed_raw, raw(0, 0, None));
     }
 
     #[test]

@@ -588,6 +588,7 @@ pub(crate) fn synth_fat32() -> Vec<u8> {
 mod tests {
     use super::{synth_fat32, FatFs};
     use crate::boot::FatVariant;
+    use crate::time::RawTimestamp;
     use std::io::Cursor;
 
     #[test]
@@ -607,6 +608,32 @@ mod tests {
         let mut buf = vec![0u8; 16];
         let n = fs.read_at(id, 0, &mut buf).unwrap();
         assert_eq!(&buf[..n], b"hi fat32\n");
+    }
+
+    #[test]
+    fn fat_entries_keep_raw_timestamps() {
+        let mut e = [0u8; 32];
+        e[0..11].copy_from_slice(b"HELLO   TXT");
+        e[11] = 0x20;
+        e[13] = 199; // creation 10 ms count
+        e[14..16].copy_from_slice(&0x5432u16.to_le_bytes()); // created time
+        e[16..18].copy_from_slice(&0x5865u16.to_le_bytes()); // created date
+        e[18..20].copy_from_slice(&0x5866u16.to_le_bytes()); // accessed date
+        e[22..24].copy_from_slice(&0x1234u16.to_le_bytes()); // modified time
+        e[24..26].copy_from_slice(&0x5867u16.to_le_bytes()); // modified date
+        let d = crate::dirent::parse_directory(&e).remove(0);
+        let n = super::node_from(0, d);
+        let raw = |date, time, tenths| {
+            Some(RawTimestamp {
+                date,
+                time,
+                tenths,
+                utc_offset_minutes: None,
+            })
+        };
+        assert_eq!(n.created_raw, raw(0x5865, 0x5432, 199));
+        assert_eq!(n.modified_raw, raw(0x5867, 0x1234, 0));
+        assert_eq!(n.accessed_raw, raw(0x5866, 0, 0));
     }
 
     #[test]
