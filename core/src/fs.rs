@@ -321,7 +321,11 @@ impl<R: Read + Seek> FatFs<R> {
             },
             FileId::Entry { .. } => {
                 let node = self.resolve_entry(id)?;
-                Ok(self.extent_of(node.first_cluster, node.size, node.contiguous))
+                // Deleting frees a file's FAT entries, and a later file may hold them now, so a
+                // deleted file's chain says nothing about it: assume its clusters were
+                // contiguous up to its size, as The Sleuth Kit does.
+                let contiguous = node.contiguous || node.is_deleted;
+                Ok(self.extent_of(node.first_cluster, node.size, contiguous))
             }
         }
     }
@@ -348,8 +352,8 @@ impl<R: Read + Seek> FatFs<R> {
             let cluster_size = u64::from(self.geom.cluster_size);
             let n = usize::try_from(size.div_ceil(cluster_size)).unwrap_or(0);
             let last = u64::from(first_cluster) + n as u64;
-            (u64::from(first_cluster)..last)
-                .take(self.max_clusters)
+            // Clusters past the volume's last one don't exist: a size can claim more.
+            (u64::from(first_cluster)..last.min(self.max_clusters as u64))
                 .filter_map(|c| u32::try_from(c).ok())
                 .collect()
         } else {
