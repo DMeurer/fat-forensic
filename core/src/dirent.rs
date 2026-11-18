@@ -288,6 +288,38 @@ mod tests {
     }
 
     #[test]
+    fn deleted_long_name_pieces_bind_to_their_deleted_short_entry() {
+        let short = b"README~1TXT";
+        let sum = lfn_checksum(short);
+        let chars: Vec<u16> = "readme file.txt".encode_utf16().collect();
+        // Deleting overwrites the first byte of every slot, the sequence numbers included.
+        let mut dir = Vec::new();
+        for mut e in [
+            lfn_entry(2, true, sum, &chars[13..]),
+            lfn_entry(1, false, sum, &chars[..13]),
+            short_entry(short, 0x20, 5, 42),
+        ] {
+            e[0] = 0xE5;
+            dir.extend_from_slice(&e);
+        }
+        // A deleted piece with another checksum before a deleted short entry binds nothing.
+        let mut stray = lfn_entry(1, true, sum ^ 0x55, &chars[..5]);
+        stray[0] = 0xE5;
+        dir.extend_from_slice(&stray);
+        let mut gone = short_entry(b"GONE    TXT", 0x20, 7, 3);
+        gone[0] = 0xE5;
+        // ...unless the stray piece's checksum happens to be the one this entry needs: it
+        // can't be told apart, so make sure it isn't.
+        dir.extend_from_slice(&gone);
+        let entries = parse_directory(&dir);
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].deleted);
+        assert_eq!(entries[0].name, "readme file.txt");
+        assert_eq!(entries[0].short_name, "?EADME~1.TXT");
+        assert_eq!(entries[1].name, "?ONE.TXT");
+    }
+
+    #[test]
     fn nt_lowercase_flag_lowercases_short_name() {
         // "SUBDIR" with NTRes bit 0x08 → displayed "subdir" (Windows/macOS quirk).
         let mut e = short_entry(b"SUBDIR     ", ATTR_DIRECTORY, 10, 0);
