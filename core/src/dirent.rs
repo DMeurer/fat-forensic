@@ -55,6 +55,9 @@ pub fn parse_directory(data: &[u8]) -> Vec<DirEntry> {
     // Pending LFN components for the next short entry: (sequence, 13 code units).
     let mut lfn_parts: Vec<(u8, [u16; 13])> = Vec::new();
     let mut lfn_checksum: Option<u8> = None;
+    // Deleted LFN pieces in the order they appear, with their shared checksum.
+    let mut deleted_parts: Vec<[u16; 13]> = Vec::new();
+    let mut deleted_checksum: Option<u8> = None;
 
     for (idx, chunk) in data.chunks_exact(32).enumerate() {
         let first = chunk[0];
@@ -68,11 +71,23 @@ pub fn parse_directory(data: &[u8]) -> Vec<DirEntry> {
             lfn_parts.clear();
             lfn_checksum = None;
             if attr == ATTR_LFN {
+                // Deleting overwrote the sequence byte, but the pieces still sit in reverse
+                // order right before their short entry, each with its checksum.
+                if deleted_checksum.is_some_and(|c| c != chunk[13]) {
+                    deleted_parts.clear();
+                }
+                deleted_parts.push(lfn_chars(chunk));
+                deleted_checksum = Some(chunk[13]);
                 continue;
             }
-            out.push(decode_short(chunk, idx, None, true));
+            let long = deleted_long(&deleted_parts, deleted_checksum, &chunk[0..11]);
+            out.push(decode_short(chunk, idx, long, true));
+            deleted_parts.clear();
+            deleted_checksum = None;
             continue;
         }
+        deleted_parts.clear();
+        deleted_checksum = None;
 
         if attr == ATTR_LFN {
             let seq = first & 0x1F;
@@ -189,6 +204,42 @@ fn reassemble_long(
         return None;
     }
     Some(String::from_utf16_lossy(&units))
+}
+
+/// The long name of a deleted short entry from the deleted LFN pieces before it.
+///
+/// The short name's first byte is lost, and for any checksum exactly one first
+/// byte fits, so the checksum alone binds nothing. The pieces are taken only if
+/// that byte is what Windows derives from the long name: its first character
+/// (after leading dots and spaces) in upper case, or for a character outside
+/// ASCII `_` or a code-page byte.
+fn deleted_long(parts: &[[u16; 13]], checksum: Option<u8>, short_raw: &[u8]) -> Option<String> {
+    let checksum = checksum?;
+    let n = parts.len();
+    if n == 0 || n > 20 || short_raw.len() < 11 {
+        return None;
+    }
+    let mut name = [0u8; 11];
+    name.copy_from_slice(&short_raw[0..11]);
+    let first = (0..=255u8).find(|&b| {
+        name[0] = b;
+        short_checksum(&name) == checksum
+    })?;
+    // Pieces appear last piece first: number them back from n.
+    let ordered: Vec<(u8, [u16; 13])> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (u8::try_from(n - i).unwrap_or(0), *c))
+        .collect();
+    name[0] = first;
+    let long = reassemble_long(&ordered, Some(checksum), &name)?;
+    let lead = long.trim_start_matches(['.', ' ']).chars().next()?;
+    let fits = if lead.is_ascii() {
+        u32::from(first) == u32::from(lead.to_ascii_uppercase())
+    } else {
+        first == b'_' || first >= 0x80
+    };
+    fits.then_some(long)
 }
 
 /// The VFAT checksum of an 11-byte short name.
