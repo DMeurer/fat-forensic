@@ -9,7 +9,7 @@ use crate::boot::{FatVariant, Geometry};
 use crate::dirent::{parse_directory, DirEntry};
 use crate::error::{FatError, Result};
 use crate::fat::follow_chain;
-use crate::time::{decode as decode_time, FatTimestamp};
+use crate::time::{decode as decode_time, FatTimestamp, RawTimestamp};
 
 /// Cap on bytes materialized for one directory (defends against a lying chain).
 const MAX_DIR_BYTES: usize = 64 * 1024 * 1024;
@@ -65,6 +65,12 @@ pub struct Node {
     pub modified: Option<FatTimestamp>,
     /// Decoded last-access timestamp (date only; local time), if set.
     pub accessed: Option<FatTimestamp>,
+    /// Creation timestamp as stored (also when unset); `None` for the root.
+    pub created_raw: Option<RawTimestamp>,
+    /// Last-modified timestamp as stored; `None` for the root.
+    pub modified_raw: Option<RawTimestamp>,
+    /// Last-access date as stored; `None` for the root.
+    pub accessed_raw: Option<RawTimestamp>,
 }
 
 /// Where a directory's raw bytes live.
@@ -428,6 +434,19 @@ fn root_node() -> Node {
         created: None,
         modified: None,
         accessed: None,
+        created_raw: None,
+        modified_raw: None,
+        accessed_raw: None,
+    }
+}
+
+/// A FAT (not exFAT) timestamp as stored: FAT has no UTC offset.
+fn fat_raw(date: u16, time: u16, tenths: u8) -> RawTimestamp {
+    RawTimestamp {
+        date,
+        time,
+        tenths,
+        utc_offset_minutes: None,
     }
 }
 
@@ -450,6 +469,9 @@ fn node_from(marker: u32, e: DirEntry) -> Node {
         created: decode_time(e.created.0, e.created.1, e.created.2),
         modified: decode_time(e.modified.0, e.modified.1, 0),
         accessed: decode_time(e.accessed, 0, 0),
+        created_raw: Some(fat_raw(e.created.0, e.created.1, e.created.2)),
+        modified_raw: Some(fat_raw(e.modified.0, e.modified.1, 0)),
+        accessed_raw: Some(fat_raw(e.accessed, 0, 0)),
     }
 }
 
@@ -472,6 +494,9 @@ fn node_from_exfat(marker: u32, e: crate::exfat::ExfatDirEntry) -> Node {
         created: e.created,
         modified: e.modified,
         accessed: e.accessed,
+        created_raw: e.created_raw,
+        modified_raw: e.modified_raw,
+        accessed_raw: e.accessed_raw,
     }
 }
 

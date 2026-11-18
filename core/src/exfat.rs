@@ -10,7 +10,7 @@
 use crate::boot::{FatVariant, Geometry};
 use crate::bytes::{le_u16, le_u32, le_u64, u8_at};
 use crate::error::{FatError, Result};
-use crate::time::{decode as decode_time, FatTimestamp};
+use crate::time::{decode as decode_time, utc_offset, FatTimestamp, RawTimestamp};
 
 /// exFAT `FileAttributes` directory bit (\[MS\] §7.4.4).
 const ATTR_DIRECTORY: u16 = 0x0010;
@@ -45,12 +45,30 @@ pub struct ExfatDirEntry {
     pub modified: Option<FatTimestamp>,
     /// Decoded last-access timestamp.
     pub accessed: Option<FatTimestamp>,
+    /// Creation timestamp as stored, with its 10 ms count and UTC offset.
+    pub created_raw: Option<RawTimestamp>,
+    /// Last-modified timestamp as stored, with its 10 ms count and UTC offset.
+    pub modified_raw: Option<RawTimestamp>,
+    /// Last-accessed timestamp as stored, with its UTC offset.
+    pub accessed_raw: Option<RawTimestamp>,
 }
 
 /// Split an exFAT 32-bit timestamp into a `(date, time)` pair for the shared
 /// FAT decoder (high 16 bits = date, low 16 bits = time; identical packing).
 fn ts_decode(raw: u32, tenths: u8) -> Option<FatTimestamp> {
     decode_time((raw >> 16) as u16, (raw & 0xFFFF) as u16, tenths)
+}
+
+/// The raw timestamp at `stamp` with its 10 ms count (`None` for the accessed
+/// time, which has none) and UTC offset fields.
+fn ts_raw(file: &[u8], stamp: usize, tenths: Option<usize>, offset: usize) -> RawTimestamp {
+    let raw = le_u32(file, stamp);
+    RawTimestamp {
+        date: (raw >> 16) as u16,
+        time: (raw & 0xFFFF) as u16,
+        tenths: tenths.map_or(0, |at| u8_at(file, at)),
+        utc_offset_minutes: utc_offset(u8_at(file, offset)),
+    }
 }
 
 /// Parse an exFAT directory's raw bytes into decoded entry sets, reassembling
@@ -124,6 +142,9 @@ fn decode_set(slots: &[&[u8]], i: usize, secondary_count: usize, file: &[u8]) ->
         created: ts_decode(le_u32(file, 8), u8_at(file, 20)),
         modified: ts_decode(le_u32(file, 12), u8_at(file, 21)),
         accessed: ts_decode(le_u32(file, 16), 0),
+        created_raw: Some(ts_raw(file, 8, Some(20), 22)),
+        modified_raw: Some(ts_raw(file, 12, Some(21), 23)),
+        accessed_raw: Some(ts_raw(file, 16, None, 24)),
     }
 }
 

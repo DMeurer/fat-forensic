@@ -14,6 +14,31 @@ pub struct FatTimestamp {
     pub subsec_nanos: u32,
 }
 
+/// A timestamp exactly as the directory entry stores it, before decoding, for
+/// callers that keep the raw value or apply a zone themselves. exFAT entries
+/// also carry an offset from UTC, which [`FatTimestamp`] leaves out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawTimestamp {
+    /// Packed date: day, month and years since 1980.
+    pub date: u16,
+    /// Packed time at 2-second resolution; 0 for a date-only field.
+    pub time: u16,
+    /// 10 ms units on top of `time` (0 to 199); 0 where the field has none.
+    pub tenths: u8,
+    /// exFAT only: the offset from UTC in minutes, when the entry marks it valid.
+    pub utc_offset_minutes: Option<i16>,
+}
+
+/// An exFAT `UtcOffset` field (\[MS\] §7.4.10): bit 7 marks it valid, bits 0 to 6
+/// are a signed count of 15-minute steps.
+pub(crate) fn utc_offset(field: u8) -> Option<i16> {
+    if field & 0x80 == 0 {
+        return None;
+    }
+    let steps = ((field << 1) as i8) >> 1;
+    Some(i16::from(steps) * 15)
+}
+
 /// Decode a packed FAT `(date, time, tenths)` triple. Returns `None` for an
 /// unset entry (`date == 0`). Out-of-range fields are clamped rather than
 /// rejected — a corrupt timestamp still yields a value, never a panic.

@@ -20,7 +20,7 @@ pub use boot::{FatVariant, Geometry};
 pub use error::{FatError, Result};
 pub use exfat::{boot_checksum, parse_boot as parse_exfat_boot};
 pub use fs::{FatFs, FileId, Node};
-pub use time::FatTimestamp;
+pub use time::{FatTimestamp, RawTimestamp};
 
 /// Entry points for `cargo-fuzz` targets only — compiled solely under
 /// `--cfg fuzzing`, so they never widen the public API or affect coverage. Each
