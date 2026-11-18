@@ -682,6 +682,42 @@ mod tests {
     }
 
     #[test]
+    fn deleted_files_read_contiguous_clusters_up_to_their_size() {
+        let (bps, fat) = (512usize, 32 * 512usize);
+        let root = (32 + 2 * 512) * bps; // cluster 2
+        let mut img = synth_fat32();
+        // BIG.TXT deleted: deleting frees its FAT entries (4 -> 5).
+        img[root + 32] = 0xE5;
+        img[fat + 4 * 4..fat + 6 * 4].fill(0);
+        // A deleted 3-cluster file at cluster 7, whose FAT entry HALF.TXT's chain (7 -> 8) holds now.
+        let mut e = [0u8; 32];
+        e[0..11].copy_from_slice(b"\xE5LD     TXT");
+        e[11] = 0x20;
+        e[26..28].copy_from_slice(&7u16.to_le_bytes());
+        e[28..32].copy_from_slice(&1536u32.to_le_bytes());
+        img[root + 224..root + 256].copy_from_slice(&e);
+        let fs = FatFs::open(Cursor::new(img)).unwrap();
+        let nodes = fs.read_dir(fs.root()).unwrap();
+        let big = nodes
+            .iter()
+            .find(|n| n.is_deleted && n.first_cluster == 4)
+            .unwrap();
+        let mut buf = vec![0u8; 600];
+        assert_eq!(fs.read_at(big.id, 0, &mut buf).unwrap(), 600);
+        for (i, &b) in buf.iter().enumerate() {
+            assert_eq!(b, (i % 251) as u8);
+        }
+        let old = nodes
+            .iter()
+            .find(|n| n.is_deleted && n.first_cluster == 7)
+            .unwrap();
+        assert_eq!(
+            fs.runs(old.id).unwrap(),
+            vec![((root + 5 * bps) as u64, 1536)]
+        );
+    }
+
+    #[test]
     fn reads_multi_cluster_file_across_boundary() {
         let fs = FatFs::open(Cursor::new(synth_fat32())).unwrap();
         let id = fs.lookup(fs.root(), b"BIG.TXT").unwrap().unwrap();
