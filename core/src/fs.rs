@@ -819,7 +819,7 @@ mod tests {
         gone[0] = 0xE5;
         img[at + 64..at + 96].copy_from_slice(&gone);
         let fs = FatFs::open(Cursor::new(img)).unwrap();
-        assert_eq!(fs.directory_like_clusters().unwrap(), vec![9]);
+        assert_eq!(fs.directory_like_clusters(true).unwrap(), vec![9]);
         let nodes = fs.read_dir_at(9).unwrap();
         let photo = nodes.iter().find(|n| n.is_deleted).unwrap();
         assert_eq!((photo.name.as_str(), photo.size), ("?OTO.JPG", 600));
@@ -831,6 +831,23 @@ mod tests {
             }
         );
         assert_eq!(fs.meta(photo.id).unwrap().size, 600);
+    }
+
+    #[test]
+    fn allocated_clusters_are_searched_on_request() {
+        let bps = 512usize;
+        let root = (32 + 2 * 512) * bps; // cluster 2
+        let mut img = synth_fat32();
+        // Cluster 8 is in HALF.TXT's chain, but holds folder entries: an earlier file system's
+        // folder whose cluster that file system's FAT gave to a file later.
+        let at = root + 6 * bps;
+        let mut e = [0u8; 32];
+        e[0..11].copy_from_slice(b"KEPT    TXT");
+        e[11] = 0x20;
+        img[at..at + 32].copy_from_slice(&e);
+        let fs = FatFs::open(Cursor::new(img)).unwrap();
+        assert!(fs.directory_like_clusters(true).unwrap().is_empty());
+        assert!(fs.directory_like_clusters(false).unwrap().contains(&8));
     }
 
     #[test]
