@@ -837,6 +837,19 @@ mod tests {
     }
 
     #[test]
+    fn used_ranges_are_the_system_area_and_allocated_clusters() {
+        let bps = 512u64;
+        let fs = FatFs::open(Cursor::new(synth_fat32())).unwrap();
+        let data = (32 + 2 * 512) * bps; // cluster 2
+                                         // Boot sector, FATs, then clusters 2 to 8 (root, TEST, BIG, TRUNC, HALF) in one run;
+                                         // cluster 9 is free; cluster 10 (EOF.TXT) lies past the image but is allocated.
+        assert_eq!(
+            fs.used_ranges(),
+            vec![(0, data + 7 * bps), (data + 8 * bps, bps)]
+        );
+    }
+
+    #[test]
     fn allocated_clusters_are_searched_on_request() {
         let bps = 512usize;
         let root = (32 + 2 * 512) * bps; // cluster 2
