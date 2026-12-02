@@ -193,6 +193,32 @@ impl<R: Read + Seek> FatFs<R> {
         Ok(None)
     }
 
+    /// The byte ranges `(offset, len)` this file system uses: everything before
+    /// the first cluster (boot sector, FATs, a FAT12/16 root), and every cluster
+    /// the FAT gives to something, merged. What it has written over lies there,
+    /// for example an earlier file system it was made on top of. FAT12/16/32;
+    /// for exFAT only the system area, as its allocation is in its bitmap.
+    pub fn used_ranges(&self) -> Vec<(u64, u64)> {
+        let mut out: Vec<(u64, u64)> = vec![(0, self.geom.data_start)];
+        if self.geom.variant == FatVariant::ExFat {
+            return out;
+        }
+        let size = u64::from(self.geom.cluster_size);
+        for c in 2..u32::try_from(self.max_clusters).unwrap_or(u32::MAX) {
+            if fat_entry(&self.fat, self.geom.variant, c) == 0 {
+                continue;
+            }
+            let Some(at) = self.geom.cluster_offset(c) else {
+                continue;
+            };
+            match out.last_mut() {
+                Some(last) if last.0 + last.1 == at => last.1 += size,
+                _ => out.push((at, size)),
+            }
+        }
+        out
+    }
+
     /// The entries of directory `id` like [`FatFs::read_dir`], but only from
     /// clusters that still read as directory entries: a deleted folder's
     /// clusters, or an earlier file system's, may hold other data now, which
