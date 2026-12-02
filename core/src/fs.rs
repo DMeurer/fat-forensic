@@ -801,6 +801,39 @@ mod tests {
     }
 
     #[test]
+    fn a_checked_read_leaves_out_clusters_that_are_no_folder_any_more() {
+        let bps = 512usize;
+        let root = (32 + 2 * 512) * bps; // cluster 2
+        let mut img = synth_fat32();
+        // A deleted folder entry in the root pointing at cluster 9, whose bytes are text now.
+        let mut dir = [0u8; 32];
+        dir[0..11].copy_from_slice(b"\xE5LDDIR     ");
+        dir[11] = 0x10;
+        dir[26..28].copy_from_slice(&9u16.to_le_bytes());
+        img[root + 224..root + 256].copy_from_slice(&dir);
+        let at = root + 7 * bps;
+        img[at..at + 64]
+            .copy_from_slice(b"plain text written over the folder, some of it long enough here.");
+        let fs = FatFs::open(Cursor::new(img)).unwrap();
+        let old = fs
+            .read_dir(fs.root())
+            .unwrap()
+            .into_iter()
+            .find(|n| n.is_dir && n.is_deleted)
+            .unwrap();
+        assert!(
+            !fs.read_dir(old.id).unwrap().is_empty(),
+            "the text parses as junk entries"
+        );
+        assert!(fs.read_dir_checked(old.id).unwrap().is_empty());
+        // The root, which is a folder, reads as before.
+        assert_eq!(
+            fs.read_dir_checked(fs.root()).unwrap().len(),
+            fs.read_dir(fs.root()).unwrap().len()
+        );
+    }
+
+    #[test]
     fn reads_multi_cluster_file_across_boundary() {
         let fs = FatFs::open(Cursor::new(synth_fat32())).unwrap();
         let id = fs.lookup(fs.root(), b"BIG.TXT").unwrap().unwrap();
