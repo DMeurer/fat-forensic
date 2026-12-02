@@ -722,6 +722,41 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_folders_free_cluster_is_found_and_read() {
+        let bps = 512usize;
+        let root = (32 + 2 * 512) * bps; // cluster 2
+        let mut img = synth_fat32();
+        // Cluster 9 (free in the FAT) still holds a deleted folder: `.`, `..` and a deleted file.
+        let at = root + 7 * bps;
+        let entry = |name: &[u8; 11], attr: u8, cluster: u16, size: u32| {
+            let mut e = [0u8; 32];
+            e[0..11].copy_from_slice(name);
+            e[11] = attr;
+            e[26..28].copy_from_slice(&cluster.to_le_bytes());
+            e[28..32].copy_from_slice(&size.to_le_bytes());
+            e
+        };
+        img[at..at + 32].copy_from_slice(&entry(b".          ", 0x10, 9, 0));
+        img[at + 32..at + 64].copy_from_slice(&entry(b"..         ", 0x10, 0, 0));
+        let mut gone = entry(b"XOTO    JPG", 0x20, 4, 600);
+        gone[0] = 0xE5;
+        img[at + 64..at + 96].copy_from_slice(&gone);
+        let fs = FatFs::open(Cursor::new(img)).unwrap();
+        assert_eq!(fs.directory_like_clusters().unwrap(), vec![9]);
+        let nodes = fs.read_dir_at(9).unwrap();
+        let photo = nodes.iter().find(|n| n.is_deleted).unwrap();
+        assert_eq!((photo.name.as_str(), photo.size), ("?OTO.JPG", 600));
+        assert_eq!(
+            photo.id,
+            super::FileId::Entry {
+                dir_cluster: 9,
+                index: 2
+            }
+        );
+        assert_eq!(fs.meta(photo.id).unwrap().size, 600);
+    }
+
+    #[test]
     fn reads_multi_cluster_file_across_boundary() {
         let fs = FatFs::open(Cursor::new(synth_fat32())).unwrap();
         let id = fs.lookup(fs.root(), b"BIG.TXT").unwrap().unwrap();

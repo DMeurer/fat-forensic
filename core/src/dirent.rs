@@ -253,6 +253,7 @@ fn short_checksum(name: &[u8]) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use super::looks_like_directory;
     use super::{parse_directory, ATTR_DIRECTORY};
 
     /// Little-endian short-entry builder: 11-byte 8.3 name, attr, cluster, size.
@@ -368,6 +369,33 @@ mod tests {
         assert_eq!(entries[0].name, "readme file.txt");
         assert_eq!(entries[0].short_name, "?EADME~1.TXT");
         assert_eq!(entries[1].name, "?ONE.TXT");
+    }
+
+    #[test]
+    fn a_deleted_folders_cluster_looks_like_a_directory() {
+        let mut dir = Vec::new();
+        let mut dot = short_entry(b".          ", ATTR_DIRECTORY, 9, 0);
+        dot[16..18].copy_from_slice(&0x5865u16.to_le_bytes()); // a valid date
+        dir.extend_from_slice(&dot);
+        dir.extend_from_slice(&short_entry(b"..         ", ATTR_DIRECTORY, 0, 0));
+        let mut gone = short_entry(b"PHOTO   JPG", 0x20, 12, 4000);
+        gone[0] = 0xE5;
+        dir.extend_from_slice(&gone);
+        dir.resize(512, 0);
+        assert!(looks_like_directory(&dir));
+        // A continuation cluster: no `.` entries, only (deleted) files.
+        assert!(looks_like_directory(&dir[64..]));
+        // Not one: zeros, a lowercase short name (junk text), bad attribute or date bits.
+        assert!(!looks_like_directory(&[0u8; 512]));
+        let mut text = dir.clone();
+        text[64..75].copy_from_slice(b"hello world");
+        assert!(!looks_like_directory(&text));
+        let mut attr = dir.clone();
+        attr[64 + 11] = 0x40;
+        assert!(!looks_like_directory(&attr));
+        let mut date = dir.clone();
+        date[64 + 24..64 + 26].copy_from_slice(&(13u16 << 5 | 1).to_le_bytes()); // month 13
+        assert!(!looks_like_directory(&date));
     }
 
     #[test]
