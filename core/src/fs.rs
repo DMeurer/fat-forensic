@@ -229,16 +229,19 @@ impl<R: Read + Seek> FatFs<R> {
     /// Free clusters (FAT12/16/32) whose bytes read as directory entries: what a
     /// deleted folder leaves when its own entry and its parent are gone, so that
     /// no walk from the root reaches it. Each cluster is checked on its own, so a
-    /// folder of several clusters gives several. Empty for exFAT, whose free
-    /// clusters are in its allocation bitmap, not the FAT.
-    pub fn directory_like_clusters(&self) -> Result<Vec<u32>> {
+    /// folder of several clusters gives several. With `free_only` false,
+    /// allocated clusters are searched too, which also finds the folders of the
+    /// live tree (an earlier file system, whose FAT is no longer anyone's, may
+    /// still have folders in clusters its FAT gave away). Empty for exFAT, whose
+    /// free clusters are in its allocation bitmap, not the FAT.
+    pub fn directory_like_clusters(&self, free_only: bool) -> Result<Vec<u32>> {
         if self.geom.variant == FatVariant::ExFat {
             return Ok(Vec::new());
         }
         let size = self.geom.cluster_size as usize;
         let mut out = Vec::new();
         for c in 2..u32::try_from(self.max_clusters).unwrap_or(u32::MAX) {
-            if fat_entry(&self.fat, self.geom.variant, c) != 0 {
+            if free_only && fat_entry(&self.fat, self.geom.variant, c) != 0 {
                 continue;
             }
             let Some(at) = self.geom.cluster_offset(c) else {
