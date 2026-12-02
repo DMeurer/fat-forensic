@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use crate::boot::{FatVariant, Geometry};
 use crate::dirent::{parse_directory, DirEntry};
 use crate::error::{FatError, Result};
-use crate::fat::follow_chain;
+use crate::fat::{fat_entry, follow_chain};
 use crate::time::{decode as decode_time, FatTimestamp, RawTimestamp};
 
 /// Cap on bytes materialized for one directory (defends against a lying chain).
@@ -191,6 +191,50 @@ impl<R: Read + Seek> FatFs<R> {
             }
         }
         Ok(None)
+    }
+
+    /// Free clusters (FAT12/16/32) whose bytes read as directory entries: what a
+    /// deleted folder leaves when its own entry and its parent are gone, so that
+    /// no walk from the root reaches it. Each cluster is checked on its own, so a
+    /// folder of several clusters gives several. Empty for exFAT, whose free
+    /// clusters are in its allocation bitmap, not the FAT.
+    pub fn directory_like_clusters(&self) -> Result<Vec<u32>> {
+        if self.geom.variant == FatVariant::ExFat {
+            return Ok(Vec::new());
+        }
+        let size = self.geom.cluster_size as usize;
+        let mut out = Vec::new();
+        for c in 2..u32::try_from(self.max_clusters).unwrap_or(u32::MAX) {
+            if fat_entry(&self.fat, self.geom.variant, c) != 0 {
+                continue;
+            }
+            let Some(at) = self.geom.cluster_offset(c) else {
+                continue;
+            };
+            // One sector first: most free clusters fail on their first entry.
+            let head = self.read_region_vec(at, size.min(512))?;
+            if head.len() < 32 || !crate::dirent::looks_like_directory(&head) {
+                continue;
+            }
+            if crate::dirent::looks_like_directory(&self.read_region_vec(at, size)?) {
+                out.push(c);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The entries of the directory starting at `cluster`, also one no entry
+    /// points at any more (see [`FatFs::directory_like_clusters`]), with IDs
+    /// that [`FatFs::meta`] and [`FatFs::read_at`] take. A free cluster is read
+    /// alone: the FAT no longer says where the folder went on.
+    pub fn read_dir_at(&self, cluster: u32) -> Result<Vec<Node>> {
+        let source = DirSource::Chain {
+            first_cluster: cluster,
+            size: 0,
+            contiguous: false,
+        };
+        let bytes = self.read_dir_bytes(source)?;
+        Ok(self.list_nodes(&bytes, cluster))
     }
 
     /// Resolve metadata for `id`.

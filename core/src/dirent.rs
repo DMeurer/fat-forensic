@@ -104,6 +104,63 @@ pub fn parse_directory(data: &[u8]) -> Vec<DirEntry> {
     out
 }
 
+/// Whether `data` (a cluster) reads as directory entries: every slot up to the
+/// end marker is a valid short entry, deleted or not, or a long-name piece, with
+/// at least one short entry. A deleted folder's clusters keep their entries
+/// after the FAT forgets them; this finds them in free space. Strict on
+/// purpose, so file content rarely passes: short names are upper case, the
+/// attribute and reserved bits and the dates and times must be valid.
+pub fn looks_like_directory(data: &[u8]) -> bool {
+    let mut shorts = 0usize;
+    for chunk in data.chunks_exact(32) {
+        let first = chunk[0];
+        if first == END {
+            break;
+        }
+        let ok = if chunk[11] == ATTR_LFN {
+            lfn_slot_ok(chunk)
+        } else {
+            shorts += 1;
+            short_slot_ok(chunk)
+        };
+        if !ok {
+            return false;
+        }
+    }
+    shorts > 0
+}
+
+/// A long-name piece: type 0, cluster 0, a sequence number 1 to 20 (or deleted).
+fn lfn_slot_ok(e: &[u8]) -> bool {
+    let seq = e[0] & 0x1F;
+    e[12] == 0 && le_u16(e, 26) == 0 && (e[0] == DELETED || (1..=20).contains(&seq))
+}
+
+/// A short entry: name bytes allowed in 8.3 names (no lower case), valid
+/// attribute and NT-case bits, and dates and times that exist.
+fn short_slot_ok(e: &[u8]) -> bool {
+    let name_ok = e[0..11].iter().enumerate().all(|(i, &b)| {
+        if i == 0 && (b == DELETED || b == 0x05) {
+            return true;
+        }
+        if i == 0 && b == b' ' {
+            return false;
+        }
+        b >= 0x20 && !b.is_ascii_lowercase() && !b"\"*+,/:;<=>?[\\]|".contains(&b)
+    });
+    let date_ok = |d: u16| d == 0 || ((1..=12).contains(&((d >> 5) & 0x0F)) && (d & 0x1F) >= 1);
+    let time_ok = |t: u16| (t >> 11) <= 23 && ((t >> 5) & 0x3F) <= 59 && (t & 0x1F) <= 29;
+    name_ok
+        && e[11] & 0xC0 == 0
+        && e[12] & !0x18 == 0
+        && e[13] <= 199
+        && time_ok(le_u16(e, 14))
+        && date_ok(le_u16(e, 16))
+        && date_ok(le_u16(e, 18))
+        && time_ok(le_u16(e, 22))
+        && date_ok(le_u16(e, 24))
+}
+
 /// Decode a 32-byte short entry, applying `long_name` if present.
 fn decode_short(chunk: &[u8], idx: usize, long_name: Option<String>, deleted: bool) -> DirEntry {
     let attr = chunk[11];
