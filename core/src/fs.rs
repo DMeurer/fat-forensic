@@ -193,6 +193,39 @@ impl<R: Read + Seek> FatFs<R> {
         Ok(None)
     }
 
+    /// The entries of directory `id` like [`FatFs::read_dir`], but only from
+    /// clusters that still read as directory entries: a deleted folder's
+    /// clusters, or an earlier file system's, may hold other data now, which
+    /// would parse as junk entries. FAT12/16/32; exFAT folders are read as they
+    /// are.
+    pub fn read_dir_checked(&self, id: FileId) -> Result<Vec<Node>> {
+        let source = self.dir_source(id)?;
+        let marker = source_marker(source);
+        let bytes = self.read_dir_bytes(source)?;
+        let nodes = self.list_nodes(&bytes, marker);
+        if self.geom.variant == FatVariant::ExFat {
+            return Ok(nodes);
+        }
+        let unit = match source {
+            DirSource::FixedRoot => bytes.len().max(32),
+            DirSource::Chain { .. } => (self.geom.cluster_size as usize).max(32),
+        };
+        let ok: Vec<bool> = bytes
+            .chunks(unit)
+            .map(crate::dirent::looks_like_directory)
+            .collect();
+        Ok(nodes
+            .into_iter()
+            .filter(|n| match n.id {
+                FileId::Entry { index, .. } => ok
+                    .get(usize::from(index) * 32 / unit)
+                    .copied()
+                    .unwrap_or(false),
+                FileId::Root => true,
+            })
+            .collect())
+    }
+
     /// Free clusters (FAT12/16/32) whose bytes read as directory entries: what a
     /// deleted folder leaves when its own entry and its parent are gone, so that
     /// no walk from the root reaches it. Each cluster is checked on its own, so a
